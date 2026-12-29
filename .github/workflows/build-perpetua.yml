@@ -1,0 +1,66 @@
+name: Build linux-perpetua (Nothing Phone 2 / pong)
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: "Nombre del defconfig a compilar"
+        required: true
+        default: "defconfig"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Liberar espacio en el runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h
+
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Instalar dependencias de compilación
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache clang curl flex \
+            git libelf-dev libncurses-dev libssl-dev lld llvm \
+            python3 device-tree-compiler dwarves zstd cpio
+
+      - name: Detectar defconfig si no se especificó uno específico
+        id: cfg
+        run: |
+          if [ -f "arch/arm64/configs/${{ inputs.defconfig }}" ]; then
+            echo "target=${{ inputs.defconfig }}" >> "$GITHUB_OUTPUT"
+          else
+            FOUND=$(ls arch/arm64/configs/ | grep -E "perpetua|pong|sm8475" | head -n 1 || true)
+            if [ -n "$FOUND" ]; then
+              echo "target=$FOUND" >> "$GITHUB_OUTPUT"
+            else
+              echo "target=defconfig" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Compilar kernel y DTBs (arm64 + LLVM)
+        run: |
+          echo "Usando defconfig: ${{ steps.cfg.outputs.target }}"
+          make ARCH=arm64 LLVM=1 O=out "${{ steps.cfg.outputs.target }}"
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 O=out Image Image.gz dtbs
+
+      - name: Empaquetar artefactos
+        run: |
+          mkdir -p artifacts/dtbs
+          cp -v out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz artifacts/ || true
+          find out/arch/arm64/boot/dts/qcom -name "*pong*.dtb" -o -name "*sm8475*.dtb" | xargs -r cp -v -t artifacts/dtbs/
+          ls -lh artifacts/ artifacts/dtbs/
+
+      - name: Subir artefacto descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-perpetua-pong-arm64
+          path: artifacts/
+          retention-days: 14
